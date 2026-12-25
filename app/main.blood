@@ -142,8 +142,20 @@ fn resolve_timeout_ms() -> u64 needs { std.sys.Env } {
     if v < 500 || v > 300000 { 30000 } else { v }
 }
 
-fn http_get_text(url: str) -> str needs { http.Call, std.sys.Env } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
-    let timeout = resolve_timeout_ms()
+fn ipv4_fallback_url(url: str) -> Option<str> {
+    // detect host
+    let lower = url.lower()
+    if lower.contains("://localhost") || lower.contains("://[::1]") || lower.contains("://::1") {
+        let alt = url.replace("://localhost", "://127.0.0.1")
+        let alt2 = alt.replace("://[::1]", "://127.0.0.1")
+        let alt3 = alt2.replace("://::1", "://127.0.0.1")
+        .Some(alt3)
+    } else {
+        .None
+    }
+}
+
+fn fetch_one(url: str, timeout: u64) -> str needs { http.Call } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
     let to = http.ClientTimeout { connect_ms: 10000, headers_ms: timeout, total_ms: timeout, idle_ms: timeout }
     let req = http.ClientRequest.get(url).with_timeout(to).with_header("Accept", "application/json") catch {
         _ => fail http.BadUrl { url: url.clone() },
@@ -156,6 +168,21 @@ fn http_get_text(url: str) -> str needs { http.Call, std.sys.Env } fails { std.s
         fail http.BadUrl { url: url.clone() }
     }
     resp.text()?
+}
+
+fn http_get_text(url: str) -> str needs { http.Call, std.sys.Env } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+    let timeout = resolve_timeout_ms()
+    let primary: Option<str> = try { .Some(fetch_one(url.clone(), timeout)?) } catch { _ => .None }
+    match primary {
+        .Some(t) => t,
+        .None => {
+            let alt = ipv4_fallback_url(url.clone())
+            match alt {
+                .Some(a) => fetch_one(a, timeout)?,
+                .None => fail http.BadUrl { url: url.clone() },
+            }
+        }
+    }
 }
 
 fn build_search_url(base: str, args: SearchArgs) -> str {

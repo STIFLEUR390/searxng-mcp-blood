@@ -205,7 +205,11 @@ fn extract_content_main(url: str, include_header: bool, include_footer: bool, in
                 let sp = rp
                 while sp > 0 && body.byte(sp) != '<' { sp -= 1 }
                 body = body[sp..].clone()
+                found = true
             }
+        }
+        if !found {
+            body = best_content_block(body.clone())
         }
     }
 
@@ -249,4 +253,42 @@ fn extract_content_main(url: str, include_header: bool, include_footer: bool, in
     parts.push("")
     parts.push(if window.is_empty() { "(no text content extracted)" } else { window })
     std.text.join(parts, "\n")
+}
+
+fn best_content_block(html: str) -> str {
+    let low = to_lower_copy(html)
+    let best_start: u64 = 0
+    let best_end: u64 = html.len()
+    let best_len: u64 = 0
+    let found: bool = false
+    let tags = ["article", "main", "section", "div"]
+    for tag in tags {
+        let open = "<$tag"
+        let close = "</$tag>"
+        let search: u64 = 0
+        while true {
+            let pos: Option<u64> = try { .Some(low.find_from(open, search)?) } catch { std.NotFound { .. } => .None }
+            match pos {
+                .Some(p) => {
+                    let cp: Option<u64> = try { .Some(low.find_from(close, p)?) } catch { std.NotFound { .. } => .None }
+                    match cp {
+                        .Some(c) => {
+                            let inner = html[p..c + close.len()]
+                            let textlen = strip_tags(inner.clone()).len()
+                            if textlen > best_len {
+                                best_len = textlen
+                                best_start = p
+                                best_end = c + close.len()
+                                found = true
+                            }
+                            search = c + close.len()
+                        }
+                        .None => break
+                    }
+                }
+                .None => break
+            }
+        }
+    }
+    if found { html[best_start..best_end].clone() } else { html.clone() }
 }
