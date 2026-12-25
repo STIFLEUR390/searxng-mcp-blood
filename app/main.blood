@@ -637,3 +637,9 @@ fn resolve_engines_cached(base: str, requested: Vec<str>, mut cache: Map<str, (V
     }
     (resolved, unknown)
 }
+
+test "matches_domain basic" {
+    assert matches_domain("https://github.com/foo", ["github.com"])
+    assert !matches_domain("https://example.com", ["github.com"])
+    assert matches_domain("https://sub.github.com/x", ["github.com"])
+}
