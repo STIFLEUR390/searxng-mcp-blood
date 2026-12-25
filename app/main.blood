@@ -1,0 +1,506 @@
+namespace searxng_mcp
+
+@derive(std.Json)
+pub struct SearchArgs {
+    pub q: str
+    pub language: Option<str> = .None
+    pub pageno: Option<u64> = .None
+    pub time_range: Option<str> = .None
+    pub safesearch: Option<u64> = .None
+    pub engines: Option<Vec<str>> = .None
+    pub limit: Option<u64> = .None
+    pub include_domains: Option<Vec<str>> = .None
+    pub exclude_domains: Option<Vec<str>> = .None
+    pub categories: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+pub struct AutocompleteArgs {
+    pub q: str
+    pub language: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct ConfigArgs {
+    pub include_engines: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct SearXNGEngineInfo {
+    pub name: str = ""
+    pub categories: Vec<str> = []
+    pub enabled: bool = false
+    pub shortcut: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct SearXNGConfig {
+    pub autocomplete: Option<str> = .None
+    pub categories: Vec<str> = []
+    pub engines: Vec<SearXNGEngineInfo> = []
+    @std.Json(rename: "default_locale")
+    pub default_locale: Option<str> = .None
+    @std.Json(rename: "default_theme")
+    pub default_theme: Option<str> = .None
+    @std.Json(rename: "safe_search")
+    pub safe_search: Option<u64> = .None
+}
+
+@derive(std.Json)
+pub struct SearXNGResult {
+    pub url: str = ""
+    pub title: str = ""
+    pub content: str = ""
+    pub engine: str = ""
+    pub engines: Vec<str> = []
+    pub category: str = ""
+    @std.Json(rename: "publishedDate")
+    pub published_date: Option<str> = .None
+    pub metadata: Option<str> = .None
+    @std.Json(rename: "img_src")
+    pub img_src: Option<str> = .None
+    pub thumbnail: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct SearXNGSearchResponse {
+    pub query: str = ""
+    pub results: Vec<SearXNGResult> = []
+    pub answers: Vec<std.json.Value> = []
+    pub corrections: Vec<std.json.Value> = []
+    pub infoboxes: Vec<std.json.Value> = []
+    pub suggestions: Vec<str> = []
+    pub unresponsive_engines: Vec<Vec<str>> = []
+}
+
+// ---- helpers ----
+
+fn normalize_base_url(raw: str) -> str {
+    let s = raw.trim().clone()
+    // remove trailing /search
+    let s2 = if s.ends_with("/search") {
+        s[0..s.len() - 7].clone()
+    } else {
+        s.clone()
+    }
+    // strip trailing slashes
+    let cur = s2
+    while cur.ends_with("/") && cur.len() > 0 {
+        cur = cur[0..cur.len() - 1].clone()
+    }
+    if cur.is_empty() { "http://localhost:8888" } else { cur.clone() }
+}
+
+fn resolve_base_url() -> str needs { std.sys.Env } {
+    // env SEARXNG_URL
+    let env_val = match std.sys.Env.var("SEARXNG_URL") {
+        .Some(v) => v,
+        .None => "http://localhost:8888",
+    }
+    normalize_base_url(env_val)
+}
+
+fn http_get_text(url: str) -> str needs { http.Call } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+    let req = http.ClientRequest.get(url).with_header("Accept", "application/json") catch {
+        _ => fail http.BadUrl { url: url.clone() },
+    }
+    let req2 = req.with_header("User-Agent", "searxng-mcp-blood/1.0") catch {
+        _ => fail http.BadUrl { url: url.clone() },
+    }
+    let resp = http.Call.execute(req2)?
+    if !resp.is_ok() {
+        fail http.BadUrl { url: url.clone() }
+    }
+    resp.text()?
+}
+
+fn build_search_url(base: str, args: SearchArgs) -> str {
+    let u: str = ""
+    u.push(base)
+    u.push("/search?q=")
+    std.enc.push_percent(mut u, args.q, .Query)
+    u.push("&format=json")
+    if args.categories is .Some(cats) && cats.len() > 0 {
+        u.push("&categories=")
+        let joined = std.text.join(cats, ",")
+        std.enc.push_percent(mut u, joined, .Query)
+    } else {
+        u.push("&categories=general")
+    }
+    if args.language is .Some(l) {
+        u.push("&language=")
+        std.enc.push_percent(mut u, l, .Query)
+    }
+    if args.pageno is .Some(p) && p > 1 {
+        u.push("&pageno=")
+        std.text.push_u64(mut u, p)
+    }
+    if args.time_range is .Some(t) {
+        u.push("&time_range=")
+        std.enc.push_percent(mut u, t, .Query)
+    }
+    if args.safesearch is .Some(s) {
+        u.push("&safesearch=")
+        std.text.push_u64(mut u, s)
+    }
+    if args.engines is .Some(engs) && engs.len() > 0 {
+        u.push("&engines=")
+        let joined = std.text.join(engs, ",")
+        std.enc.push_percent(mut u, joined, .Query)
+    }
+    u
+}
+
+fn truncate_text(s: str, max: u64) -> str {
+    let clean = s.replace("  ", " ").trim()
+    if clean.len() <= max { clean } else { "${clean[0..max - 1]}…" }
+}
+
+fn format_search_response(resp: SearXNGSearchResponse, kind: str, limit: u64, ignored: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    let shown_limit = if limit < 1 { 10u64 } else if limit > 50 { 50u64 } else { limit }
+    let scope = if kind == "general" { "" } else { " ($kind)" }
+    parts.push("# Search results$scope")
+    let shown = if resp.results.len() < shown_limit { resp.results.len() } else { shown_limit }
+    parts.push("${shown} of ${resp.results.len()} results")
+
+    if ignored.len() > 0 {
+        parts.push("")
+        parts.push("Note: ignored unknown engines: ${std.text.join(ignored, ", ")}")
+    }
+
+    // answers
+    if resp.answers.len() > 0 {
+        parts.push("")
+        parts.push("## Answer")
+        for a in resp.answers {
+            parts.push(a.encode())
+        }
+    }
+
+    // suggestions
+    if resp.suggestions.len() > 0 {
+        parts.push("")
+        parts.push("## Related searches")
+        for s in resp.suggestions {
+            parts.push("- $s")
+        }
+    }
+
+    if resp.results.len() > 0 {
+        parts.push("")
+        parts.push("## Results")
+        let i: u64 = 0
+        while i < shown {
+            let r = resp.results[i]
+            parts.push("")
+            parts.push("${i + 1}. ${r.title}")
+            parts.push("   ${r.url}")
+            let snip = truncate_text(r.content, 300)
+            if !snip.is_empty() {
+                parts.push("   $snip")
+            }
+            if kind == "images" {
+                if r.img_src is .Some(img) { parts.push("   image: $img") }
+                if r.thumbnail is .Some(th) { parts.push("   thumbnail: $th") }
+            } else if kind == "videos" {
+                if r.thumbnail is .Some(th) { parts.push("   thumbnail: $th") }
+            }
+            let meta: Vec<str> = []
+            if r.engines.len() > 0 { meta.push("engines: ${std.text.join(r.engines, ", ")}") }
+            else if !r.engine.is_empty() { meta.push("engines: ${r.engine}") }
+            if !r.category.is_empty() { meta.push("category: ${r.category}") }
+            if r.published_date is .Some(pd) { meta.push("published: $pd") }
+            else if r.metadata is .Some(md) { meta.push("$md") }
+            if meta.len() > 0 {
+                parts.push("   (${std.text.join(meta, " | ")})")
+            }
+            i += 1
+        }
+        if resp.results.len() > shown {
+            parts.push("")
+            parts.push("(${resp.results.len() - shown} more results on this page)")
+        }
+    } else {
+        parts.push("")
+        parts.push("No results found.")
+    }
+
+    if resp.unresponsive_engines.len() > 0 {
+        parts.push("")
+        let details: Vec<str> = []
+        for e in resp.unresponsive_engines {
+            if e.len() > 0 {
+                details.push("${e[0]}")
+            }
+        }
+        parts.push("Note: some engines did not respond: ${std.text.join(details, ", ")}")
+    }
+
+    std.text.join(parts, "\n")
+}
+
+fn format_autocomplete(q: str, suggestions: Vec<str>) -> str {
+    if suggestions.is_empty() {
+        "No suggestions for \"$q\"."
+    } else {
+        let out: str = "Suggestions for \"$q\":\n"
+        for s in suggestions {
+            out.push("- $s\n")
+        }
+        out.trim()
+    }
+}
+
+fn format_config(cfg: SearXNGConfig, base: str, include_engines: bool) -> str {
+    let parts: Vec<str> = []
+    parts.push("# SearXNG instance")
+    parts.push("URL: $base")
+    if cfg.autocomplete is .Some(a) { parts.push("Autocomplete provider: $a") }
+    if cfg.default_locale is .Some(l) { parts.push("Default locale: $l") }
+    if cfg.default_theme is .Some(t) { parts.push("Default theme: $t") }
+    if cfg.safe_search is .Some(s) { parts.push("SafeSearch default: $s") }
+    if cfg.categories.len() > 0 {
+        parts.push("")
+        parts.push("## Categories (${cfg.categories.len()})")
+        parts.push(std.text.join(cfg.categories, ", "))
+    }
+    let enabled_count = cfg.engines.filter { e => e.enabled }.len()
+    if cfg.engines.len() > 0 {
+        parts.push("")
+        parts.push("## Engines: $enabled_count enabled of ${cfg.engines.len()} total")
+        if include_engines {
+            // group by category
+            let by_cat: Map<str, Vec<str>> = Map.new()
+            for e in cfg.engines {
+                if !e.enabled { continue }
+                let cats: Vec<str> = if e.categories.is_empty() {
+                    let v: Vec<str> = Vec.new()
+                    v.push("uncategorized")
+                    v
+                } else {
+                    e.categories.clone()
+                }
+                for c in cats {
+                    if !by_cat.contains(c) {
+                        by_cat.insert(c.clone(), [])
+                    }
+                    let lst = by_cat.lookup(c).unwrap_or([])
+                    lst.push(e.name.clone())
+                    by_cat.insert(c.clone(), lst)
+                }
+            }
+            let keys: Vec<str> = []
+            for k in by_cat.keys_view() {
+                keys.push(k.clone())
+            }
+            keys.sort()
+            for k in keys {
+                let names = by_cat.lookup(k).unwrap_or([])
+                parts.push("")
+                parts.push("### $k (${names.len()})")
+                parts.push(std.text.join(names, ", "))
+            }
+        }
+    }
+    std.text.join(parts, "\n")
+}
+
+// ---- main ----
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    // provide http client capabilities
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, http.Call.FromClient } {
+        try {
+            let base = resolve_base_url()
+
+            let core_schema = mcp.Schema.parse(r#"{"type":"object","properties":{"q":{"type":"string","minLength":1},"language":{"type":"string"},"pageno":{"type":"integer","minimum":1,"maximum":50},"time_range":{"type":"string","enum":["day","week","month","year"]},"safesearch":{"type":"integer","minimum":0,"maximum":2},"engines":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":50},"include_domains":{"type":"array","items":{"type":"string"}},"exclude_domains":{"type":"array","items":{"type":"string"}},"categories":{"type":"array","items":{"type":"string"}}},"required":["q"]}"#)?
+            let ac_schema = mcp.Schema.parse(r#"{"type":"object","properties":{"q":{"type":"string","minLength":1},"language":{"type":"string"}},"required":["q"]}"#)?
+            let cfg_schema = mcp.Schema.parse(r#"{"type":"object","properties":{"include_engines":{"type":"boolean"}}}"#)?
+
+            let t_search = mcp.Tool.with_annotations(mcp.Tool.new("searxng_search", "Search the web through a SearXNG metasearch instance.", core_schema.clone()), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
+            let t_news = mcp.Tool.with_annotations(mcp.Tool.new("searxng_search_news", "Search news articles through a SearXNG instance.", core_schema.clone()), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
+            let t_images = mcp.Tool.with_annotations(mcp.Tool.new("searxng_search_images", "Search images through a SearXNG instance.", core_schema.clone()), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
+            let t_videos = mcp.Tool.with_annotations(mcp.Tool.new("searxng_search_videos", "Search videos through a SearXNG instance.", core_schema.clone()), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
+            let t_ac = mcp.Tool.with_annotations(mcp.Tool.new("searxng_autocomplete", "Get search query suggestions from a SearXNG instance.", ac_schema), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
+            let t_cfg = mcp.Tool.with_annotations(mcp.Tool.new("searxng_config", "Describe a SearXNG instance: categories and enabled engines.", cfg_schema), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
+
+            let catalog = mcp.Catalog.new(tools: [t_search, t_news, t_images, t_videos, t_ac, t_cfg])?
+            let session = mcp.Session.new(mcp.Session.Config.new("searxng-mcp", "1.2.0"), catalog)?
+            let runner = mcp.stdio.Runner.new()
+
+            while runner.next(mut session)? is .Some(event) {
+                match move event {
+                    .CallTool(call) => {
+                        let result: mcp.Tool.Result = mcp.Tool.Result.error("unknown tool")
+                        if call.name == "searxng_search" || call.name == "searxng_search_news" || call.name == "searxng_search_images" || call.name == "searxng_search_videos" {
+                            let kind = if call.name == "searxng_search_news" { "news" } else if call.name == "searxng_search_images" { "images" } else if call.name == "searxng_search_videos" { "videos" } else { "general" }
+                            let args_res = try call.decode<SearchArgs>()
+                            match args_res {
+                                .Ok(a) => {
+                                    // set categories per kind
+                                    if kind == "news" { a.categories = .Some(["news"]) }
+                                    else if kind == "images" { a.categories = .Some(["images"]) }
+                                    else if kind == "videos" { a.categories = .Some(["videos"]) }
+                                    else if a.categories is .None { a.categories = .Some(["general"]) }
+
+                                    // engine resolution
+                                    let ignored: Vec<str> = []
+                                    if a.engines is .Some(engs) && engs.len() > 0 {
+                                        // fetch config
+                                        let cfg_url = "$base/config"
+                                        let cfg_text = http_get_text(cfg_url) catch { _ => "" }
+                                        if !cfg_text.is_empty() {
+                                            let cfg: SearXNGConfig = std.json.decode(cfg_text) catch { _ => SearXNGConfig {} }
+                                            // build index
+                                            let idx: Map<str, str> = Map.new()
+                                            for e in cfg.engines {
+                                                if e.name.is_empty() { continue }
+                                                idx.insert(e.name.lower(), e.name.clone())
+                                                if e.shortcut is .Some(sc) {
+                                                    idx.insert(sc.lower(), e.name.clone())
+                                                }
+                                            }
+                                            if idx.len() > 0 {
+                                                let resolved: Vec<str> = []
+                                                for raw in engs {
+                                                    let canon = idx.lookup(raw.trim().lower())
+                                                    match canon {
+                                                        .Some(c) => {
+                                                            if !resolved.contains(c) { resolved.push(c) }
+                                                        }
+                                                        .None => {
+                                                            if !ignored.contains(raw) { ignored.push(raw.clone()) }
+                                                        }
+                                                    }
+                                                }
+                                                if ignored.len() > 0 && resolved.is_empty() {
+                                                    result = mcp.Tool.Result.error("Unknown engines: ${std.text.join(ignored, ", ")} — none exist on this instance.")
+                                                    // skip search
+                                                    let _ = session.reply_tool(call.id, move result)
+                                                    continue
+                                                }
+                                                a.engines = .Some(resolved)
+                                            }
+                                        }
+                                    }
+
+                                    let url = build_search_url(base, a)
+                                    let text = http_get_text(url) catch { err => {
+                                        result = mcp.Tool.Result.error("request failed")
+                                        let _ = session.reply_tool(call.id, move result)
+                                        continue
+                                    } }
+                                    let resp: SearXNGSearchResponse = std.json.decode(text) catch { _ => SearXNGSearchResponse {} }
+                                    let out_text = format_search_response(resp, kind, a.limit.unwrap_or(10), ignored)
+                                    result = mcp.Tool.Result.text(out_text)
+                                }
+                                .Err(bad) => {
+                                    result = mcp.Tool.Result.error(bad.format())
+                                }
+                            }
+                        } else if call.name == "searxng_autocomplete" {
+                            let args_res = try call.decode<AutocompleteArgs>()
+                            match args_res {
+                                .Ok(a) => {
+                                    let url = "$base/autocompleter?q="
+                                    std.enc.push_percent(mut url, a.q, .Query)
+                                    if a.language is .Some(l) {
+                                        url.push("&language=")
+                                        std.enc.push_percent(mut url, l.trim(), .Query)
+                                    }
+                                    let text = http_get_text(url) catch { _ => "[]" }
+                                    // parse suggestions
+                                    let suggestions: Vec<str> = []
+                                    let cur = std.json.Cursor.new(std.bytes.of_str(text))
+                                    let inner: Option<std.json.Cursor> = try { .Some(cur.index(1)?) } catch { _ => .None }
+                                    let target = cur
+                                    if inner is .Some(ic) {
+                                        let k = ic.kind() catch { _ => std.json.Kind.Null }
+                                        if k is .Array {
+                                            target = ic
+                                        }
+                                    }
+                                    let iter = target
+                                    loop {
+                                        let nxt = iter.next_elem() catch { _ => break }
+                                        match nxt {
+                                            .Some(ec) => {
+                                                let s = ec.as_str() catch { _ => "" }
+                                                suggestions.push(s)
+                                            }
+                                            .None => break
+                                        }
+                                    }
+                                    result = mcp.Tool.Result.text(format_autocomplete(a.q, suggestions))
+                                }
+                                .Err(bad) => result = mcp.Tool.Result.error(bad.format())
+                            }
+                        } else if call.name == "searxng_config" {
+                            let args_res = try call.decode<ConfigArgs>()
+                            let include_engines = match args_res { .Ok(a) => a.include_engines.unwrap_or(true), .Err(_) => true }
+                            let url = "$base/config"
+                            let text = http_get_text(url) catch { _ => "" }
+                            if text.is_empty() {
+                                result = mcp.Tool.Result.error("could not fetch config")
+                            } else {
+                                let cfg: SearXNGConfig = std.json.decode(text) catch { _ => SearXNGConfig {} }
+                                result = mcp.Tool.Result.text(format_config(cfg, base, include_engines))
+                            }
+                        } else {
+                            result = mcp.Tool.Result.error("unknown tool: ${call.name}")
+                        }
+
+                        let _ = session.reply_tool(call.id, move result)
+                    }
+                    .Cancelled { .. } => ()
+                    _ => ()
+                }
+            }
+            0
+        } catch {
+            _ => { 1 }
+        }
+    }
+}
+
+fn matches_domain(url: str, patterns: Vec<str>) -> bool {
+    // parse host
+    let host = extract_host(url).lower()
+    for p in patterns {
+        let needle = p.trim().lower().replace("https://", "").replace("http://", "")
+        let needle2 = needle.split("/")[0]
+        if needle2.is_empty() { continue }
+        if host == needle2 || host.ends_with(".$needle2") {
+            return true
+        }
+    }
+    false
+}
+
+fn extract_host(url: str) -> str {
+    // simple: find :// then host until /
+    let idx: Option<u64> = try { .Some(url.find("://")?) } catch { std.NotFound { .. } => .None }
+    let start = match idx { .Some(i) => i + 3, .None => 0u64 }
+    let rest = url[start..]
+    let slash: Option<u64> = try { .Some(rest.find("/")?) } catch { std.NotFound { .. } => .None }
+    let end = match slash { .Some(i) => i, .None => rest.len() }
+    let hostport = rest[0..end].clone()
+    // strip port
+    if hostport.contains(":") {
+        hostport.split(":")[0].clone()
+    } else {
+        hostport.clone()
+    }
+}
+
+test "normalize_base_url strips slashes and search" {
+    assert normalize_base_url("http://localhost:8888/") == "http://localhost:8888"
+    assert normalize_base_url("https://searx.example.org/search") == "https://searx.example.org"
+    assert normalize_base_url("  http://x:8080///  ") == "http://x:8080"
+}
+
+test "extract_host parses host" {
+    assert extract_host("https://example.com/path?q=1") == "example.com"
+    assert extract_host("http://localhost:8888/search") == "localhost"
+}
