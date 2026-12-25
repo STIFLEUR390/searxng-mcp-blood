@@ -394,6 +394,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let catalog = mcp.Catalog.new(tools: [t_search, t_news, t_images, t_videos, t_ac, t_cfg, t_extract])?
             let session = mcp.Session.new(mcp.Session.Config.new("searxng-mcp", "1.2.0"), catalog)?
             let runner = mcp.stdio.Runner.new()
+            let engine_cache: Map<str, (Vec<(str,str)>, u64)> = Map.new()
 
             while runner.next(mut session)? is .Some(event) {
                 match move event {
@@ -410,45 +411,19 @@ pub fn main() -> u8 needs { std.sys.Host } {
                                     else if kind == "videos" { a.categories = .Some(["videos"]) }
                                     else if a.categories is .None { a.categories = .Some(["general"]) }
 
-                                    // engine resolution
-                                    let ignored: Vec<str> = []
+                                    // engine resolution (cached)
+                                    let ignored: Vec<str> = Vec.new()
                                     if a.engines is .Some(engs) && engs.len() > 0 {
-                                        // fetch config
-                                        let cfg_url = "$base/config"
-                                        let cfg_text = http_get_text(cfg_url) catch { _ => "" }
-                                        if !cfg_text.is_empty() {
-                                            let cfg: SearXNGConfig = std.json.decode(cfg_text) catch { _ => SearXNGConfig {} }
-                                            // build index
-                                            let idx: Map<str, str> = Map.new()
-                                            for e in cfg.engines {
-                                                if e.name.is_empty() { continue }
-                                                idx.insert(e.name.lower(), e.name.clone())
-                                                if e.shortcut is .Some(sc) {
-                                                    idx.insert(sc.lower(), e.name.clone())
-                                                }
-                                            }
-                                            if idx.len() > 0 {
-                                                let resolved: Vec<str> = []
-                                                for raw in engs {
-                                                    let canon = idx.lookup(raw.trim().lower())
-                                                    match canon {
-                                                        .Some(c) => {
-                                                            if !resolved.contains(c) { resolved.push(c) }
-                                                        }
-                                                        .None => {
-                                                            if !ignored.contains(raw) { ignored.push(raw.clone()) }
-                                                        }
-                                                    }
-                                                }
-                                                if ignored.len() > 0 && resolved.is_empty() {
-                                                    result = mcp.Tool.Result.error("Unknown engines: ${std.text.join(ignored, ", ")} — none exist on this instance.")
-                                                    // skip search
-                                                    let _ = session.reply_tool(call.id, move result)
-                                                    continue
-                                                }
-                                                a.engines = .Some(resolved)
-                                            }
+                                        let now = std.sys.Clock.now()
+                                        let (resolved, unknown) = resolve_engines_cached(base.clone(), engs.clone(), mut engine_cache, now)
+                                        // update ignored
+                                        for u in unknown { if !ignored.contains(u.clone()) { ignored.push(u.clone()) } }
+                                        if ignored.len() > 0 && resolved.is_empty() {
+                                            result = mcp.Tool.Result.error("Unknown engines: ${std.text.join(ignored, ", ")} — none exist on this instance.")
+                                            let _ = session.reply_tool(call.id, move result)
+                                            continue
                                         }
+                                        a.engines = .Some(resolved)
                                     }
 
                                     let url = build_search_url(base, a)
@@ -606,4 +581,59 @@ test "normalize_base_url strips slashes and search" {
 test "extract_host parses host" {
     assert extract_host("https://example.com/path?q=1") == "example.com"
     assert extract_host("http://localhost:8888/search") == "localhost"
+}
+
+fn resolve_engines_cached(base: str, requested: Vec<str>, mut cache: Map<str, (Vec<(str,str)>, u64)>, now: u64) -> (Vec<str>, Vec<str>) needs { http.Call, std.sys.Env, std.sys.Clock } {
+    let ttl_ns: u64 = 600000000000
+    // fetch or cache
+    let cached = cache.lookup(base.clone())
+    let need_fetch = match cached {
+        .Some((_, ts)) => now - ts >= ttl_ns,
+        .None => true,
+    }
+    let idx: Vec<(str,str)> = Vec.new()
+    if need_fetch {
+        let cfg_text = http_get_text("$base/config") catch { _ => "" }
+        if !cfg_text.is_empty() {
+            let cfg: SearXNGConfig = std.json.decode(cfg_text) catch { _ => SearXNGConfig {} }
+            let v: Vec<(str,str)> = Vec.new()
+            for e in cfg.engines {
+                if e.name.is_empty() { continue }
+                v.push((e.name.lower(), e.name.clone()))
+                if e.shortcut is .Some(sc) {
+                    v.push((sc.lower(), e.name.clone()))
+                }
+            }
+            if v.len() > 0 {
+                idx = v.clone()
+                cache.insert(base.clone(), (v.clone(), now))
+            }
+        }
+    } else {
+        if cached is .Some((v, _)) {
+            idx = v.clone()
+        }
+    }
+    // if no index, pass through
+    if idx.len() == 0 {
+        return (requested.clone(), Vec.new())
+    }
+    let resolved: Vec<str> = Vec.new()
+    let unknown: Vec<str> = Vec.new()
+    for raw in requested {
+        let key = raw.trim().lower()
+        let found: Option<str> = .None
+        for (k, v) in idx {
+            if k == key { found = .Some(v.clone()); break }
+        }
+        match found {
+            .Some(c) => {
+                if !resolved.contains(c.clone()) { resolved.push(c) }
+            }
+            .None => {
+                if !unknown.contains(raw.clone()) { unknown.push(raw.clone()) }
+            }
+        }
+    }
+    (resolved, unknown)
 }
