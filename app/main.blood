@@ -670,3 +670,25 @@ test "matches_domain basic" {
     assert !matches_domain("https://example.com", ["github.com"])
     assert matches_domain("https://sub.github.com/x", ["github.com"])
 }
+
+fn fetch_text_and_type(url: str, timeout: u64) -> (str, str) needs { http.Call } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+    let to = http.ClientTimeout { connect_ms: 10000, headers_ms: timeout, total_ms: timeout, idle_ms: timeout }
+    let req = http.ClientRequest.get(url).with_timeout(to).with_header("Accept", "*/*") catch {
+        _ => fail http.BadUrl { url: url.clone() },
+    }
+    let req2 = req.with_header("User-Agent", "searxng-mcp-blood/1.0") catch {
+        _ => fail http.BadUrl { url: url.clone() },
+    }
+    let resp = http.Call.execute(req2)?
+    if !resp.is_ok() {
+        fail http.BadUrl { url: url.clone() }
+    }
+    let ct = resp.header("content-type").unwrap_or("text/html")
+    let body = resp.text()?
+    (body, ct)
+}
+
+test "ipv4_fallback_url rewrites localhost" {
+    assert ipv4_fallback_url("http://localhost:8888/x") == .Some("http://127.0.0.1:8888/x")
+    assert ipv4_fallback_url("https://example.com/x") is .None
+}

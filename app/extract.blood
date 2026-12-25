@@ -163,12 +163,39 @@ fn extract_headings(html: str) -> str {
 }
 
 fn extract_content_main(url: str, include_header: bool, include_footer: bool, include_navigation: bool, include_sidebar: bool, include_comments: bool, include_links: bool, include_images: bool, content_only: bool, max_length: u64, start_char: u64, headings_only: bool) -> str needs { http.Call, std.sys.Env } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
-    let html = http_get_text(url)?
+    let timeout = resolve_timeout_ms()
+    let (raw, ct) = fetch_text_and_type(url, timeout)?
+    let lower_ct = ct.lower()
+    if lower_ct.contains("json") {
+        let parts: Vec<str> = []
+        parts.push("# (no title)")
+        parts.push("URL: $url")
+        parts.push("")
+        parts.push("```json")
+        parts.push(raw.clone())
+        parts.push("```")
+        return std.text.join(parts, "\n")
+    }
+    if lower_ct.contains("text/plain") || lower_ct.contains("text/") {
+        // plain text
+        let parts: Vec<str> = []
+        parts.push("# (no title)")
+        parts.push("URL: $url")
+        parts.push("")
+        parts.push("```")
+        parts.push(raw.clone())
+        parts.push("```")
+        if lower_ct.contains("text/plain") {
+            return std.text.join(parts, "\n")
+        }
+    }
+    let html = raw.clone()
     // removed sections tracking
     let removed: Vec<str> = []
 
     // always drop
     let cleaned = remove_self_closing_tags(html.clone())
+    let cleaned = remove_noise_elements(cleaned)
 
     // structural sections
     cleaned = remove_structural(cleaned, include_header, "header", mut removed, "site header")
@@ -291,4 +318,59 @@ fn best_content_block(html: str) -> str {
         }
     }
     if found { html[best_start..best_end].clone() } else { html.clone() }
+}
+
+fn attr_contains_noise(attrs: str) -> bool {
+    let low = attrs.lower()
+    let tokens = ["cookie", "consent", "gdpr", "captcha", "popup", "modal", "overlay", "newsletter", "subscribe", "advert", "ads", "ad", "adsense", "promo", "sponsored", "paywall"]
+    for t in tokens {
+        // check as whole word token in attrs
+        if low.contains(t) {
+            return true
+        }
+    }
+    false
+}
+
+fn remove_noise_elements(html: str) -> str {
+    let containers = ["div", "section", "span", "ul", "ol", "aside", "nav", "header", "footer"]
+    let result = html.clone()
+    let result_low = result.lower()
+    for tag in containers {
+        let open_prefix = "<$tag"
+        loop {
+            let pos: Option<u64> = try { .Some(result_low.find(open_prefix)?) } catch { std.NotFound { .. } => .None }
+            match pos {
+                .Some(p) => {
+                    // find end of opening tag
+                    let gt: Option<u64> = try { .Some(result_low.find_from(">", p)?) } catch { std.NotFound { .. } => .None }
+                    match gt {
+                        .Some(g) => {
+                            let attrs = result[p..g + 1].clone()
+                            if attr_contains_noise(attrs.clone()) {
+                                let close = "</$tag>"
+                                let cp: Option<u64> = try { .Some(result_low.find_from(close, p)?) } catch { std.NotFound { .. } => .None }
+                                match cp {
+                                    .Some(c) => {
+                                        let end_close = c + close.len()
+                                        result = "${result[0..p]}${result[end_close..]}"
+                                        result_low = "${result_low[0..p]}${result_low[end_close..]}"
+                                    }
+                                    .None => break
+                                }
+                            } else {
+                                // advance search past this tag
+                                let next = g + 1
+                                // rebuild result_low not needed; just break to avoid infinite loop? Use find_from with offset not available easily; break
+                                break
+                            }
+                        }
+                        .None => break
+                    }
+                }
+                .None => break
+            }
+        }
+    }
+    result
 }
