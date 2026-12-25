@@ -78,3 +78,13 @@ Backend de recherche : **SearXNG** (méta-moteur open source, JSON API). Évalu�
 - shortcut: CLI limité à l'env `SEARXNG_URL` ; flags à ajouter.
 BLOOD_EOF
 echo done
+## Backend de recherche
+
+- SearXNG conservé : meilleur méta-moteur open source (264 services, sans pistage). Alternatives évaluées : YaCy (plus lourd, P2P), Farfalle (projet IA, dépend de SearXNG), Whoogle (archivé juil. 2026). Aucune ne remplace SearXNG pour ce cas d'usage.
+
+## Rendu navigateur (JavaScript)
+
+- L'original supporte `SEARXNG_BROWSER_URL` (CDP) via puppeteer-core pour les pages JS.
+- Obscura (navigateur Rust headless, CDP) est une alternative légère à Chrome pour ce cas ; il expose un endpoint CDP et un serveur MCP propre.
+- Port Blood : pas de client CDP dans Blood à ce jour → rendu navigateur non supporté. Pistes : implémenter un client CDP WebSocket minimal, ou déléguer à un processus obscura externe. En attendant, l'extraction se fait sur le HTML statique.
+- Obscura peut être utilisé comme outil complémentaire (MCP séparé) pour le rendu, puis passer le HTML à searxng-mcp-blood.
