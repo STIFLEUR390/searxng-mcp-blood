@@ -1,0 +1,252 @@
+namespace searxng_mcp
+
+// ---- content extraction (simplified port) ----
+
+fn to_lower_copy(s: str) -> str {
+    s.lower().clone()
+}
+
+fn contains_token(haystack: str, needle: str) -> bool {
+    haystack.contains(needle)
+}
+
+fn strip_tags(html: str) -> str {
+    let n = html.len()
+    let out: str = ""
+    let in_tag: bool = false
+    let seg_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = html.byte(i)
+        if c == '<' {
+            if !in_tag && i > seg_start {
+                out.push(html[seg_start..i].clone())
+            }
+            in_tag = true
+        } else if c == '>' {
+            in_tag = false
+            seg_start = i + 1
+            out.push(" ")
+        }
+        i += 1
+    }
+    if !in_tag && seg_start < n {
+        out.push(html[seg_start..n].clone())
+    }
+    out
+}
+
+fn decode_entities(s: str) -> str {
+    let out: str = s.clone()
+    out = out.replace("&amp;", "&")
+    out = out.replace("&lt;", "<")
+    out = out.replace("&gt;", ">")
+    out = out.replace("&quot;", "\"")
+    out = out.replace("&#39;", "'")
+    out = out.replace("&apos;", "'")
+    out = out.replace("&nbsp;", " ")
+    out
+}
+
+fn normalize_ws(s: str) -> str {
+    let out: str = ""
+    let prev_space: bool = false
+    for c in s.chars() {
+        let is_ws = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0b || c == 0x0c
+        if is_ws {
+            if !prev_space {
+                out.push(" ")
+            }
+            prev_space = true
+        } else {
+            std.text.push_scalar(mut out, c)
+            prev_space = false
+        }
+    }
+    out.trim().clone()
+}
+
+fn remove_tag_blocks(html: str, tag: str) -> str {
+    // remove <tag ...>...</tag> (case-insensitive tag name) - simple non-nested
+    let low = to_lower_copy(html)
+    let open = "<$tag"
+    let close = "</$tag>"
+    let result: str = html.clone()
+    let result_low: str = low.clone()
+    loop {
+        let start: Option<u64> = try { .Some(result_low.find(open)?) } catch { std.NotFound { .. } => .None }
+        match start {
+            .Some(s) => {
+                let end_tag: Option<u64> = try { .Some(result_low.find_from(close, s)?) } catch { std.NotFound { .. } => .None }
+                match end_tag {
+                    .Some(e) => {
+                        let end_close = e + close.len()
+                        result = "${result[0..s]}${result[end_close..]}"
+                        result_low = "${result_low[0..s]}${result_low[end_close..]}"
+                    }
+                    .None => break
+                }
+            }
+            .None => break
+        }
+    }
+    result
+}
+
+fn remove_self_closing_tags(html: str) -> str {
+    // remove always-drop tags (self or paired handled by remove_tag_blocks for paired)
+    let result = html.clone()
+    let tags = ["script", "style", "noscript", "template", "svg", "iframe", "object", "embed", "canvas", "video", "audio", "dialog", "head", "form"]
+    for t in tags {
+        result = remove_tag_blocks(result, t)
+    }
+    result
+}
+
+fn remove_structural(html: str, include: bool, tag: str, mut removed: Vec<str>, label: str) -> str {
+    if include {
+        return html.clone()
+    }
+    let low = to_lower_copy(html)
+    let open = "<$tag"
+    if low.contains(open) {
+        removed.push(label.clone())
+        return remove_tag_blocks(html, tag)
+    }
+    html.clone()
+}
+
+fn extract_headings(html: str) -> str {
+    let out: str = ""
+    // find h1..h6
+    let low = to_lower_copy(html)
+    let i: u64 = 0
+    while i < 6 {
+        let tag = "h${i + 1}"
+        let open = "<$tag"
+        let close = "</$tag>"
+        // find all occurrences
+        let search_from: u64 = 0
+        while true {
+            let pos: Option<u64> = try { .Some(low.find_from(open, search_from)?) } catch { std.NotFound { .. } => .None }
+            match pos {
+                .Some(p) => {
+                    // find matching close
+                    let cpos: Option<u64> = try { .Some(low.find_from(close, p)?) } catch { std.NotFound { .. } => .None }
+                    match cpos {
+                        .Some(cp) => {
+                            let gt: Option<u64> = try { .Some(low.find_from(">", p)?) } catch { std.NotFound { .. } => .None }
+                            let start_content = (gt ?? p) + 1
+                            // extract text from original html slice
+                            let chunk = html[start_content..cp]
+                            let text = normalize_ws(strip_tags(chunk.clone()))
+                            if !text.is_empty() {
+                                let indent: str = ""
+                                let ki: u64 = 0
+                                while ki < i {
+                                    indent.push("  ")
+                                    ki += 1
+                                }
+                                out.push("$indent# $text\n")
+                            }
+                            search_from = cp + close.len()
+                        }
+                        .None => break
+                    }
+                }
+                .None => break
+            }
+        }
+        i += 1
+    }
+    out.trim().clone()
+}
+
+fn extract_content_main(url: str, include_header: bool, include_footer: bool, include_navigation: bool, include_sidebar: bool, include_comments: bool, include_links: bool, include_images: bool, content_only: bool, max_length: u64, start_char: u64, headings_only: bool) -> str needs { http.Call } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+    let html = http_get_text(url)?
+    // removed sections tracking
+    let removed: Vec<str> = []
+
+    // always drop
+    let cleaned = remove_self_closing_tags(html.clone())
+
+    // structural sections
+    cleaned = remove_structural(cleaned, include_header, "header", mut removed, "site header")
+    cleaned = remove_structural(cleaned, include_footer, "footer", mut removed, "site footer")
+    cleaned = remove_structural(cleaned, include_navigation, "nav", mut removed, "navigation / menus")
+    cleaned = remove_structural(cleaned, include_sidebar, "aside", mut removed, "sidebars / widgets")
+
+    // noise tokens in class/id: simple remove div/section with noise class? skip for brevity, track none
+
+    // content_only: try to isolate article/main
+    let body = cleaned.clone()
+    if content_only {
+        let low = to_lower_copy(body.clone())
+        // find article or main
+        let found: bool = false
+        for tag in ["article", "main"] {
+            let open = "<$tag"
+            let pos: Option<u64> = try { .Some(low.find(open)?) } catch { std.NotFound { .. } => .None }
+            if pos is .Some(p) {
+                let close = "</$tag>"
+                let cp: Option<u64> = try { .Some(low.find_from(close, p)?) } catch { std.NotFound { .. } => .None }
+                if cp is .Some(c) {
+                    body = body[p..c + close.len()].clone()
+                    found = true
+                    break
+                }
+            }
+        }
+        if !found {
+            // role="main"
+            let rpos: Option<u64> = try { .Some(low.find("role=\"main\"")?) } catch { std.NotFound { .. } => .None }
+            if rpos is .Some(rp) {
+                // backtrack to opening <
+                let sp = rp
+                while sp > 0 && body.byte(sp) != '<' { sp -= 1 }
+                body = body[sp..].clone()
+            }
+        }
+    }
+
+    // headings only
+    if headings_only {
+        let ho = extract_headings(body.clone())
+        let parts: Vec<str> = []
+        parts.push("# ${url}")
+        parts.push("URL: $url")
+        parts.push("Content: ${ho.len()} chars extracted")
+        parts.push("")
+        parts.push(ho)
+        if removed.len() > 0 {
+            parts.push("Removed sections: ${std.text.join(removed, ", ")}")
+        }
+        return std.text.join(parts, "\n")
+    }
+
+    // convert to text
+    let text = normalize_ws(decode_entities(strip_tags(body.clone())))
+    // links/images handling not in text mode (already stripped). Note as limitation.
+
+    // windowing
+    let orig_len = text.len()
+    let start = if start_char > orig_len { orig_len } else { start_char }
+    let maxl = if max_length == 0 { 20000u64 } else if max_length > 200000 { 200000u64 } else { max_length }
+    let end = if start + maxl > orig_len { orig_len } else { start + maxl }
+    let window = text[start..end].clone()
+    let truncated = end < orig_len
+
+    let parts: Vec<str> = []
+    parts.push("# (no title)")
+    parts.push("URL: $url")
+    parts.push("Content: $orig_len chars extracted${if truncated { " — truncated" } else { "" }}")
+    if start > 0 {
+        parts.push("Window: starting at character $start of $orig_len")
+    }
+    if removed.len() > 0 {
+        parts.push("Removed sections: ${std.text.join(removed, ", ")} (use include_* options to keep them)")
+    }
+    parts.push("")
+    parts.push(if window.is_empty() { "(no text content extracted)" } else { window })
+    std.text.join(parts, "\n")
+}

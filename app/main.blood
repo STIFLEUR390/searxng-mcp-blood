@@ -1,6 +1,21 @@
 namespace searxng_mcp
 
 @derive(std.Json)
+pub struct ExtractArgs {
+    pub url: str
+    pub include_header: Option<bool> = .None
+    pub include_footer: Option<bool> = .None
+    pub include_navigation: Option<bool> = .None
+    pub include_sidebar: Option<bool> = .None
+    pub include_comments: Option<bool> = .None
+    pub include_links: Option<bool> = .None
+    pub include_images: Option<bool> = .None
+    pub content_only: Option<bool> = .None
+    pub max_length: Option<u64> = .None
+    pub start_char: Option<u64> = .None
+    pub headings_only: Option<bool> = .None
+}
+@derive(std.Json)
 pub struct SearchArgs {
     pub q: str
     pub language: Option<str> = .None
@@ -92,12 +107,30 @@ fn normalize_base_url(raw: str) -> str {
 }
 
 fn resolve_base_url() -> str needs { std.sys.Env } {
-    // env SEARXNG_URL
-    let env_val = match std.sys.Env.var("SEARXNG_URL") {
-        .Some(v) => v,
-        .None => "http://localhost:8888",
+    let args = std.os.args()
+    let url: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--url" || a == "-u" {
+            if i + 1 < args.len() {
+                url = .Some(args[i + 1].clone())
+                i += 2
+                continue
+            }
+        } else if a.starts_with("--url=") {
+            url = .Some(a[7..].clone())
+        }
+        i += 1
     }
-    normalize_base_url(env_val)
+    let raw = match url {
+        .Some(v) => v,
+        .None => match std.sys.Env.var("SEARXNG_URL") {
+            .Some(v) => v,
+            .None => "http://localhost:8888".clone(),
+        }
+    }
+    normalize_base_url(raw)
 }
 
 fn http_get_text(url: str) -> str needs { http.Call } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
@@ -312,6 +345,26 @@ pub fn main() -> u8 needs { std.sys.Host } {
     // provide http client capabilities
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, http.Call.FromClient } {
         try {
+            // CLI handling
+            let args = std.os.args()
+            let help = false
+            let version = false
+            let i: u64 = 0
+            while i < args.len() {
+                let a = args[i].clone()
+                if a == "-h" || a == "--help" { help = true }
+                else if a == "-V" || a == "--version" { version = true }
+                i += 1
+            }
+            if help {
+                std.sys.Stdio.write_out("searxng-mcp — MCP server for a SearXNG metasearch instance\n\nUsage: searxng-mcp [options]\n\nOptions:\n  -u, --url <url>   Base URL of your SearXNG instance\n  -h, --help        Show this help message\n  -V, --version     Show the version number\n")?
+                return 0
+            }
+            if version {
+                std.sys.Stdio.write_out("1.2.0\n")?
+                return 0
+            }
+
             let base = resolve_base_url()
 
             let core_schema = mcp.Schema.parse(r#"{"type":"object","properties":{"q":{"type":"string","minLength":1},"language":{"type":"string"},"pageno":{"type":"integer","minimum":1,"maximum":50},"time_range":{"type":"string","enum":["day","week","month","year"]},"safesearch":{"type":"integer","minimum":0,"maximum":2},"engines":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":50},"include_domains":{"type":"array","items":{"type":"string"}},"exclude_domains":{"type":"array","items":{"type":"string"}},"categories":{"type":"array","items":{"type":"string"}}},"required":["q"]}"#)?
@@ -324,8 +377,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let t_videos = mcp.Tool.with_annotations(mcp.Tool.new("searxng_search_videos", "Search videos through a SearXNG instance.", core_schema.clone()), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
             let t_ac = mcp.Tool.with_annotations(mcp.Tool.new("searxng_autocomplete", "Get search query suggestions from a SearXNG instance.", ac_schema), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
             let t_cfg = mcp.Tool.with_annotations(mcp.Tool.new("searxng_config", "Describe a SearXNG instance: categories and enabled engines.", cfg_schema), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
+            let ex_schema = mcp.Schema.parse(r#"{"type":"object","properties":{"url":{"type":"string","minLength":1},"include_header":{"type":"boolean"},"include_footer":{"type":"boolean"},"include_navigation":{"type":"boolean"},"include_sidebar":{"type":"boolean"},"include_comments":{"type":"boolean"},"include_links":{"type":"boolean"},"include_images":{"type":"boolean"},"content_only":{"type":"boolean"},"max_length":{"type":"integer","minimum":500,"maximum":200000},"start_char":{"type":"integer","minimum":0},"headings_only":{"type":"boolean"}},"required":["url"]}"#)?
+            let t_extract = mcp.Tool.with_annotations(mcp.Tool.new("searxng_extract_content", "Fetch a web page and extract clean readable text with structural filtering.", ex_schema), mcp.Tool.Annotations { read_only_hint: .Some(true), idempotent_hint: .Some(true), open_world_hint: .Some(true) })
 
-            let catalog = mcp.Catalog.new(tools: [t_search, t_news, t_images, t_videos, t_ac, t_cfg])?
+            let catalog = mcp.Catalog.new(tools: [t_search, t_news, t_images, t_videos, t_ac, t_cfg, t_extract])?
             let session = mcp.Session.new(mcp.Session.Config.new("searxng-mcp", "1.2.0"), catalog)?
             let runner = mcp.stdio.Runner.new()
 
@@ -392,6 +447,21 @@ pub fn main() -> u8 needs { std.sys.Host } {
                                         continue
                                     } }
                                     let resp: SearXNGSearchResponse = std.json.decode(text) catch { _ => SearXNGSearchResponse {} }
+                                    // domain filtering
+                                    if (a.include_domains is .Some(_)) || (a.exclude_domains is .Some(_)) {
+                                        let filtered: Vec<SearXNGResult> = Vec.new()
+                                        for r in resp.results {
+                                            let keep = true
+                                            if a.include_domains is .Some(incs) && incs.len() > 0 {
+                                                keep = matches_domain(r.url, incs.clone())
+                                            }
+                                            if keep && a.exclude_domains is .Some(excs) && excs.len() > 0 {
+                                                if matches_domain(r.url, excs.clone()) { keep = false }
+                                            }
+                                            if keep { filtered.push(r.clone()) }
+                                        }
+                                        resp.results = filtered
+                                    }
                                     let out_text = format_search_response(resp, kind, a.limit.unwrap_or(10), ignored)
                                     result = mcp.Tool.Result.text(out_text)
                                 }
@@ -446,6 +516,28 @@ pub fn main() -> u8 needs { std.sys.Host } {
                             } else {
                                 let cfg: SearXNGConfig = std.json.decode(text) catch { _ => SearXNGConfig {} }
                                 result = mcp.Tool.Result.text(format_config(cfg, base, include_engines))
+                            }
+                        } else if call.name == "searxng_extract_content" {
+                            let args_res = try call.decode<ExtractArgs>()
+                            match args_res {
+                                .Ok(a) => {
+                                    let out = extract_content_main(
+                                        a.url,
+                                        a.include_header.unwrap_or(false),
+                                        a.include_footer.unwrap_or(false),
+                                        a.include_navigation.unwrap_or(false),
+                                        a.include_sidebar.unwrap_or(false),
+                                        a.include_comments.unwrap_or(false),
+                                        a.include_links.unwrap_or(false),
+                                        a.include_images.unwrap_or(false),
+                                        a.content_only.unwrap_or(true),
+                                        a.max_length.unwrap_or(20000),
+                                        a.start_char.unwrap_or(0),
+                                        a.headings_only.unwrap_or(false),
+                                    ) catch { _ => "request failed" }
+                                    result = mcp.Tool.Result.text(out)
+                                }
+                                .Err(bad) => result = mcp.Tool.Result.error(bad.format())
                             }
                         } else {
                             result = mcp.Tool.Result.error("unknown tool: ${call.name}")
