@@ -162,7 +162,7 @@ fn extract_headings(html: str) -> str {
     out.trim().clone()
 }
 
-fn extract_content_main(url: str, include_header: bool, include_footer: bool, include_navigation: bool, include_sidebar: bool, include_comments: bool, include_links: bool, include_images: bool, content_only: bool, max_length: u64, start_char: u64, headings_only: bool) -> str needs { http.Call } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+fn extract_content_main(url: str, include_header: bool, include_footer: bool, include_navigation: bool, include_sidebar: bool, include_comments: bool, include_links: bool, include_images: bool, content_only: bool, max_length: u64, start_char: u64, headings_only: bool) -> str needs { http.Call, std.sys.Env } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
     let html = http_get_text(url)?
     // removed sections tracking
     let removed: Vec<str> = []

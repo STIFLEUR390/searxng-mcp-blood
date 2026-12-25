@@ -133,8 +133,19 @@ fn resolve_base_url() -> str needs { std.sys.Env } {
     normalize_base_url(raw)
 }
 
-fn http_get_text(url: str) -> str needs { http.Call } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
-    let req = http.ClientRequest.get(url).with_header("Accept", "application/json") catch {
+fn resolve_timeout_ms() -> u64 needs { std.sys.Env } {
+    let raw = match std.sys.Env.var("SEARXNG_TIMEOUT_MS") {
+        .Some(v) => v,
+        .None => return 30000,
+    }
+    let v = try { std.num.parse_u64(raw.trim())? } catch { _ => 30000 }
+    if v < 500 || v > 300000 { 30000 } else { v }
+}
+
+fn http_get_text(url: str) -> str needs { http.Call, std.sys.Env } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+    let timeout = resolve_timeout_ms()
+    let to = http.ClientTimeout { connect_ms: 10000, headers_ms: timeout, total_ms: timeout, idle_ms: timeout }
+    let req = http.ClientRequest.get(url).with_timeout(to).with_header("Accept", "application/json") catch {
         _ => fail http.BadUrl { url: url.clone() },
     }
     let req2 = req.with_header("User-Agent", "searxng-mcp-blood/1.0") catch {
