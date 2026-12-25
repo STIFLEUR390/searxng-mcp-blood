@@ -51,6 +51,13 @@ blood pkg lock
 blood build
 ```
 
-## License
+## MCP client configuration
 
-MIT
+Example configs are in `config/`:
+
+- `config/opencode.json` — OpenCode
+- `config/claude-code.json` — Claude Code
+- `config/codex.toml` — Codex
+
+The binary path assumes install to `~/.local/share/searxng-mcp-blood/searxng_mcp`.
+Set `SEARXNG_URL` to your instance.

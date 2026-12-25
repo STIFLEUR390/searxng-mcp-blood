@@ -1,0 +1,13 @@
+{
+  "mcp": {
+    "servers": {
+      "searxng-blood": {
+        "type": "local",
+        "command": ["/home/opencode/.local/share/searxng-mcp-blood/searxng_mcp"],
+        "environment": {
+          "SEARXNG_URL": "https://searxng.applix.fr"
+        }
+      }
+    }
+  }
+}
