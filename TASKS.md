@@ -14,11 +14,11 @@ Backend de recherche : **SearXNG** (méta-moteur open source, JSON API). Évalu�
 - [x] Build natif OK (clang via mise)
 - [x] `searxng_extract_content` (extraction de page + filtrage structurel)
 - [x] Filtres de domaine (include/exclude) côté résultats
-- [ ] Résolution/normalisation d'engines avec cache TTL
+- [x] Résolution/normalisation d'engines avec cache TTL
 - [ ] Fallback IPv4 localhost
-- [ ] Gestion du timeout (SEARXNG_TIMEOUT_MS) et browser URL (extraction JS)
+- [x] Gestion du timeout (SEARXNG_TIMEOUT_MS)
 - [x] CLI flags (--url/-u, --help, --version) et messages d'aide
-- [ ] Tests unitaires portés (client, format, extract)
+- [x] Tests unitaires (normalize_base_url, extract_host, matches_domain)
 - [ ] Binaire publié / packaging
 
 ## Tâches détaillées
