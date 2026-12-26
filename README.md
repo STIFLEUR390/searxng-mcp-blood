@@ -27,21 +27,38 @@ for them).
 | `searxng_config` | Instance categories + enabled engines |
 | `searxng_extract_content` | Fetch a page and extract filtered text |
 
-## Requirements
+## Prerequisites
 
-- A running SearXNG instance with JSON format enabled.
+- A running [SearXNG](https://searxng.org) instance with the JSON format enabled:
 
-## Configuration
-
-```bash
-SEARXNG_URL=https://searxng.applix.fr ./searxng_mcp
+```yaml
+# settings.yml
+search:
+  formats:
+    - html
+    - json
 ```
 
-Optional: `SEARXNG_TIMEOUT_MS` (500–300000, default 30000).
+- `SEARXNG_URL` pointing at your instance (default `http://localhost:8888`).
 
-CLI flags: `--url/-u <url>`, `--help`, `--version`.
+## Installation
 
-## Build from source
+### One-line installer (Linux / macOS)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/STIFLEUR390/searxng-mcp-blood/main/install.sh | bash
+```
+
+The installer detects your OS/arch, downloads the latest release binary into
+`~/.local/bin` (override with `INSTALL_DIR=/path`), and makes it executable.
+
+### From a release
+
+Download the binary for your platform from the
+[releases page](https://github.com/STIFLEUR390/searxng-mcp-blood/releases) and place it
+on your `PATH`.
+
+### From source
 
 Requires [Blood](https://github.com/anomalyco/blood) (0.0.23+) and Clang 16+.
 
@@ -50,6 +67,25 @@ cd app
 blood pkg lock
 blood build
 ```
+
+## Usage
+
+Run as an MCP server over stdio:
+
+```bash
+SEARXNG_URL=https://searxng.applix.fr searxng_mcp
+```
+
+### Environment variables
+
+- `SEARXNG_URL` — base URL of your SearXNG instance.
+- `SEARXNG_TIMEOUT_MS` — per-request timeout in ms (500–300000, default 30000).
+
+### CLI flags
+
+- `--url, -u <url>` — base URL (overrides `SEARXNG_URL`).
+- `--help, -h` — show help.
+- `--version, -V` — show version.
 
 ## MCP client configuration
 
@@ -61,3 +97,7 @@ Example configs are in `config/`:
 
 The binary path assumes install to `~/.local/share/searxng-mcp-blood/searxng_mcp`.
 Set `SEARXNG_URL` to your instance.
+
+## License
+
+MIT
