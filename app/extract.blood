@@ -162,7 +162,21 @@ fn extract_headings(html: str) -> str {
     out.trim().clone()
 }
 
-fn extract_content_main(url: str, include_header: bool, include_footer: bool, include_navigation: bool, include_sidebar: bool, include_comments: bool, include_links: bool, include_images: bool, content_only: bool, max_length: u64, start_char: u64, headings_only: bool) -> str needs { http.Call, std.sys.Env } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+fn extract_content_main(url: str, include_header: bool, include_footer: bool, include_navigation: bool, include_sidebar: bool, include_comments: bool, include_links: bool, include_images: bool, content_only: bool, max_length: u64, start_char: u64, headings_only: bool) -> str needs { http.Call, std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, http.ClientError, http.BadUrl, http.NoTls } {
+    // Prefer blood-browser for rendered (JS) content when available.
+    let bb = try_blood_browser(url.clone())
+    match bb {
+        .Some(md) => {
+            let parts: Vec<str> = []
+            parts.push("# (no title)")
+            parts.push("URL: $url")
+            parts.push("Content: ${md.len()} chars extracted (rendered by blood-browser)")
+            parts.push("")
+            parts.push(md.trim().clone())
+            return std.text.join(parts, "\n")
+        }
+        .None => {}
+    }
     let timeout = resolve_timeout_ms()
     let (raw, ct) = fetch_text_and_type(url, timeout)?
     let lower_ct = ct.lower()
@@ -373,4 +387,18 @@ fn remove_noise_elements(html: str) -> str {
         }
     }
     result
+}
+
+fn try_blood_browser(url: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let bb = std.sys.which("blood-browser", .BinaryOnly)
+    match bb {
+        .Some(path) => {
+            let cmd = std.sys.command(path)
+            std.sys.arg(mut cmd, "markdown")
+            std.sys.arg(mut cmd, url)
+            let out = try { std.sys.Process.run(cmd)? } catch { _ => return .None }
+            if out.stdout.trim().is_empty() { .None } else { .Some(out.stdout) }
+        }
+        .None => .None
+    }
 }

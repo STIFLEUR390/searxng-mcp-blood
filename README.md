@@ -87,7 +87,18 @@ SEARXNG_URL=https://searxng.applix.fr searxng_mcp
 - `--help, -h` — show help.
 - `--version, -V` — show version.
 
-## MCP client configuration
+## Optional: JavaScript rendering
+
+If [blood-browser](https://github.com/context-dot-dev/blood-browser) is on your `PATH`, `searxng_extract_content`
+will use it to render JavaScript-heavy pages and return clean Markdown. Otherwise it falls back
+to static HTML extraction.
+
+Install blood-browser:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh
+```
+
 
 Example configs are in `config/`:
 
